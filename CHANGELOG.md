@@ -81,6 +81,10 @@ Types of changes:
 
 ### Fixed
 
+- `interpolate` and `summarize` keep walking for every requested parameter until it is finished or
+  beyond its distance, rather than stopping once the parameters already met are finished. A
+  parameter whose first station lies further out inside its distance now gets the value it has
+  when asked on its own (GH-4567)
 - `interpolate` takes stations for a parameter until four of its **own** surround the point. It
   stopped once four stations of the whole request did, which another parameter's stations could
   satisfy: a parameter with its stations on one side of the point then came back null at every

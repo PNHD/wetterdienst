@@ -37,7 +37,7 @@ from wetterdienst.core.util import (
     one_row_per_station,
     open_parameter_data,
     parameters_out_of_range,
-    parameters_still_in_reach,
+    parameters_waiting_on,
     place_station,
     reduce_to_elevation,
     report_elevation_exclusions,
@@ -308,8 +308,8 @@ def request_stations(
         # has none left to take at this distance (GH-4556)
         if collection_is_done(
             param_dict,
-            dropped_for_elevation.keys() & parameters_still_in_reach(counts, station["distance"]),
-            parameters_out_of_range(param_dict, options, station["distance"]),
+            parameters_waiting_on(counts, dropped_for_elevation, station["distance"], elevation),
+            parameters_out_of_range(counts, options, station["distance"]),
         ):
             break
         used = left_out.mark()
@@ -358,6 +358,7 @@ def request_stations(
             param_dict=param_dict,
             dropped_for_elevation=dropped_for_elevation,
             options=options,
+            elevation=elevation,
         ),
     )
     left_out.warn()

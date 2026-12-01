@@ -658,6 +658,67 @@ def test_a_station_that_holds_two_parameters_is_asked_about_the_stations_of_each
     assert recorded_warnings() == []
 
 
+@pytest.mark.parametrize("estimate", ESTIMATES)
+def test_a_parameter_whose_first_station_is_further_out_keeps_the_walk_open(
+    monkeypatch: pytest.MonkeyPatch,
+    estimate: str,
+) -> None:
+    """Near stations finish temperature before precipitation's first station is met, within its radius (GH-4567)."""
+    far_around = {
+        "30001": (52.20, 8.00, "FN"),
+        "30002": (52.00, 8.32, "FE"),
+        "30003": (51.80, 8.00, "FS"),
+        "30004": (52.00, 7.68, "FW"),
+    }
+    readings = {
+        **_on(AROUND, "temperature_air_mean_2m"),
+        **_on(CLOSE, "temperature_air_mean_2m"),
+        **_on(far_around, "precipitation_amount"),
+    }
+    _serve(monkeypatch, {**AROUND, **CLOSE, **far_around}, readings)
+
+    together = _estimate(estimate, INSIDE, TEMPERATURE, PRECIPITATION)
+    alone = _estimate(estimate, INSIDE, PRECIPITATION)
+
+    assert _value_of(alone, "precipitation_amount") is not None
+    assert _value_of(together, "precipitation_amount") == _value_of(alone, "precipitation_amount")
+    assert _value_of(together, "temperature_air_mean_2m") is not None
+    assert recorded_warnings() == []
+
+
+@pytest.mark.parametrize("estimate", ESTIMATES)
+def test_an_unmet_parameter_outside_its_radius_does_not_keep_the_walk_reading(
+    monkeypatch: pytest.MonkeyPatch,
+    estimate: str,
+) -> None:
+    """Precipitation's stations are at ~22 km with a 15 km radius: it does not hold the walk open past 15 km."""
+    far_around = {
+        "30001": (52.20, 8.00, "FN"),
+        "30002": (52.00, 8.32, "FE"),
+        "30003": (51.80, 8.00, "FS"),
+        "30004": (52.00, 7.68, "FW"),
+    }
+    readings = {
+        **_on(AROUND, "temperature_air_mean_2m"),
+        **_on(CLOSE, "temperature_air_mean_2m"),
+        **_on(far_around, "temperature_air_mean_2m", "precipitation_amount"),
+    }
+    _serve(monkeypatch, {**AROUND, **CLOSE, **far_around}, readings)
+    downloaded = _downloaded(monkeypatch)
+    options = Options(geo_station_distance={"precipitation_amount": 15.0})
+
+    def read(*parameters: str) -> set[str]:
+        downloaded.clear()
+        _estimate(estimate, INSIDE, *parameters, options=options)
+        return set(downloaded)
+
+    alone = read(TEMPERATURE)
+    together = read(TEMPERATURE, PRECIPITATION)
+    assert together == alone
+    assert len(together) < len(AROUND) + len(CLOSE) + len(far_around)
+    assert recorded_warnings() == []
+
+
 def _downloaded(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Give the list the ids of the stations a download is made for are put into, in the order of the downloads."""
     downloaded: list[str] = []

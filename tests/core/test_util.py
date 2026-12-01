@@ -317,8 +317,26 @@ def test_collection_is_done_waits_for_a_parameter_that_has_yet_to_take_a_station
     assert not collection_is_done({PRECIPITATION: finished}, {TEMPERATURE})
     # once temperature has taken one, it speaks for itself again
     assert collection_is_done({PRECIPITATION: finished, TEMPERATURE: finished}, {TEMPERATURE})
+    # an unmet parameter past its own radius no longer holds the walk open
+    assert collection_is_done({PRECIPITATION: finished}, {TEMPERATURE}, out_of_range={TEMPERATURE})
     # nothing collected at all is not done, whatever was turned away
     assert not collection_is_done({}, set())
+
+
+def test_parameters_waiting_on_filters_empty_and_unreachable_elevation_parameters() -> None:
+    """Parameters with zero stations in reach, or no elevation left when one is asked, do not hold the walk open."""
+    from wetterdienst.core.util import parameters_waiting_on  # noqa: PLC0415
+
+    counts = {
+        TEMPERATURE: StationsInReach(total=3, with_elevation=0, furthest_with_elevation=None),
+        PRECIPITATION: StationsInReach(total=3, with_elevation=0, furthest_with_elevation=None),
+    }
+    assert parameters_waiting_on(counts, {}, 10.0) == {TEMPERATURE, PRECIPITATION}
+    # at a target elevation, temperature (lapse rate) cannot use elevation-less stations; precipitation still can
+    assert parameters_waiting_on(counts, {}, 10.0, elevation=200.0) == {PRECIPITATION}
+    # zero stations in reach has nothing to wait for
+    empty = {PRECIPITATION: StationsInReach(total=0, with_elevation=0, furthest_with_elevation=None)}
+    assert parameters_waiting_on(empty, {}, 10.0) == set()
 
 
 def test_walk_was_done_at_asks_what_was_still_in_reach_at_the_distance_of_the_station() -> None:
@@ -351,6 +369,16 @@ def test_walk_was_done_at_asks_what_was_still_in_reach_at_the_distance_of_the_st
     assert not walk_was_done_at("far", valid_group=False, **arguments)
     # nothing collected is never done
     assert not walk_was_done_at("far", **{**arguments, "param_dict": {}})
+    # an unmet parameter without elevation drops still waits inside its radius and stops beyond it
+    unmet = {
+        "stations_by_id": {"near": {"distance": 8.0}, "far": {"distance": 50.0}},
+        "counts": {TEMPERATURE: StationsInReach(3, 3, 5.0), PRECIPITATION: StationsInReach(3, 3, 10.0)},
+        "param_dict": {TEMPERATURE: finished},
+        "dropped_for_elevation": {},
+        "options": Options(),
+    }
+    assert not walk_was_done_at("near", **unmet)
+    assert walk_was_done_at("far", **unmet)
 
 
 def test_report_elevation_exclusions_does_not_blame_the_elevations_for_what_they_did_not_do(

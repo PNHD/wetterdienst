@@ -20,7 +20,7 @@ from wetterdienst.util.response_warnings import warn_response
 
 if TYPE_CHECKING:
     import datetime as dt
-    from collections.abc import Collection, Iterable
+    from collections.abc import Collection, Iterable, Mapping
 
     from wetterdienst.metadata.resolution import Resolution
     from wetterdienst.model.request import TimeseriesRequest
@@ -414,7 +414,7 @@ def unanswerable_at_elevation(
 
 
 def parameters_still_in_reach(
-    counts: dict[tuple[str, str, str], StationsInReach],
+    counts: Mapping[tuple[str, str, str], StationsInReach],
     station_distance: float,
 ) -> set[tuple[str, str, str]]:
     """Find the parameters a station this far out, or further, could still contribute to.
@@ -451,17 +451,49 @@ def no_elevation_in_reach_error(
     return NoStationsWithElevationError(msg)
 
 
-def parameters_out_of_range(param_dict: dict, options: Options, station_distance: float) -> set[tuple[str, str, str]]:
-    """Find the parameters of the walk no station this far out, or further, can still be taken for (GH-4556).
+def parameters_out_of_range(
+    parameters: Iterable[tuple[str, str, str]],
+    options: Options,
+    station_distance: float,
+) -> set[tuple[str, str, str]]:
+    """Find the parameters no station this far out, or further, can still be taken for (GH-4556, GH-4567).
 
     The walk goes outwards, and a parameter takes only the stations within its own radius
     (`geo_station_distance_for`): once a station stands beyond it, none after it can add to the parameter, finished
-    or not, so one that is not finished (its stations never surround the point) does not keep the walk reading.
+    or not, so one that is not finished (or has yet to take its first station) does not keep the walk reading.
     """
     return {
         param_key
-        for param_key in param_dict
+        for param_key in parameters
         if station_distance > options.geo_station_distance_for(param_key[2], param_key[0])
+    }
+
+
+def parameters_waiting_on(
+    counts: Mapping[tuple[str, str, str], StationsInReach],
+    dropped_for_elevation: Mapping[tuple[str, str, str], DroppedForElevation],
+    station_distance: float,
+    elevation: float | None = None,
+) -> set[tuple[str, str, str]]:
+    """Find the requested parameters not yet in `param_dict` that a further station could still answer.
+
+    A parameter whose first station lies further out has no entry in `param_dict` yet, and still keeps the walk open
+    until it has taken a station, passed its radius (`parameters_out_of_range`), or has no station left in reach that
+    can answer it (GH-4567): one with zero stations in reach has nothing to wait for, and one that falls with height
+    when an elevation is asked about (or already lost stations to it) stops waiting past `furthest_with_elevation`
+    (`parameters_still_in_reach`), so a provider with no elevations never walks the whole ranking (GH-3848).
+    """
+    with_elevation = parameters_still_in_reach(counts, station_distance)
+    return {
+        param_key
+        for param_key, in_reach in counts.items()
+        if in_reach.total > 0
+        and (
+            param_key in with_elevation
+            or not (
+                (elevation is not None and PARAMETERS[param_key[2]].lapse_rate) or param_key in dropped_for_elevation
+            )
+        )
     }
 
 
@@ -472,24 +504,14 @@ def collection_is_done(
 ) -> bool:
     """Whether every parameter has the stations it needs, so the walk down the ranking can stop.
 
-    A parameter every station so far was turned away from for having no elevation never opened an
-    entry of its own, so it cannot hold the walk open by being unfinished. Stopping there would
-    report it as unanswerable while a station further out, still inside the radius, has an elevation
-    and could have answered it -- so a parameter that lost a station and has yet to take one keeps
-    the walk going.
-
-    `waiting_on` is those of them that a further station could still answer: a parameter with no
-    station of known elevation anywhere inside its radius is not among them, since holding the walk
-    open for it would download the rest of the ranking to arrive at the answer the fourth station
-    already gave.
-
-    `out_of_range` are the parameters (`parameters_out_of_range`) no further station can be taken for: they hold the
-    walk open no more than a finished one.
+    `waiting_on` are the parameters not yet in `param_dict` that a further station could still answer
+    (`parameters_waiting_on`). `out_of_range` are the parameters (`parameters_out_of_range`) no further station can be
+    taken for: they hold the walk open no more than a finished one, whether or not they have entered `param_dict` yet.
     """
     return (
         bool(param_dict)
         and all(param_data.finished or param_key in out_of_range for param_key, param_data in param_dict.items())
-        and not waiting_on.difference(param_dict)
+        and not waiting_on.difference(param_dict, out_of_range)
     )
 
 
@@ -501,6 +523,7 @@ def walk_was_done_at(
     param_dict: dict,
     dropped_for_elevation: dict,
     options: Options | None = None,
+    elevation: float | None = None,
     valid_group: bool = True,
 ) -> bool:
     """Whether `collection_is_done` held for the station: what is still in reach shrinks with its distance.
@@ -511,9 +534,9 @@ def walk_was_done_at(
     `options`, a parameter whose radius the station is beyond is not waited for (`parameters_out_of_range`).
     """
     distance = stations_by_id[station_id]["distance"]
-    in_reach = parameters_still_in_reach(counts, distance)
-    out_of_range = parameters_out_of_range(param_dict, options, distance) if options is not None else ()
-    return valid_group and collection_is_done(param_dict, dropped_for_elevation.keys() & in_reach, out_of_range)
+    waiting_on = parameters_waiting_on(counts, dropped_for_elevation, distance, elevation)
+    out_of_range = parameters_out_of_range(counts, options, distance) if options is not None else ()
+    return valid_group and collection_is_done(param_dict, waiting_on, out_of_range)
 
 
 def report_elevation_exclusions(
